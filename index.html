@@ -1647,15 +1647,45 @@ const CARD_LIBRARY = [
       .replace(/(href\s*=\s*["'])\s*javascript:[^"']*/gi, '$1');
   }
 
+  // Gemini may double-escape quotes inside the already decoded JSON field.
+  function normalizeGeneratedSvg(markup){
+    if (typeof markup !== 'string') return null;
+    let svg = markup.trim().replace(/^```(?:svg|xml)?\s*/i, '').replace(/```\s*$/, '').trim();
+    svg = svg.replace(/\\+(?=["'])/g, '');
+    if (!/^<svg[\s>]/i.test(svg) || !/<\/svg>\s*$/i.test(svg)) return null;
+    if (!/\sxmlns\s*=/.test(svg.match(/^<svg[^>]*>/i)?.[0] || '')) {
+      svg = svg.replace(/^<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    const doc = new DOMParser().parseFromString(svg, 'image/svg+xml');
+    if (doc.querySelector('parsererror') || doc.documentElement.localName !== 'svg' ||
+        doc.documentElement.namespaceURI !== 'http://www.w3.org/2000/svg') return null;
+    if (!doc.querySelector('rect,circle,ellipse,path,line,polyline,polygon,text,use')) return null;
+    return new XMLSerializer().serializeToString(doc.documentElement);
+  }
+
   function renderCustomScene(block, svgMarkup, caption, formula){
-    let svg = typeof svgMarkup === 'string' ? svgMarkup : '';
-    svg = sanitizeSvg(svg);
-    if (!/^\s*<svg[\s>]/i.test(svg)) svg = SCENES.generic;
+    const svg = normalizeGeneratedSvg(svgMarkup);
     const card = document.createElement('div');
     card.className = 'scene-card';
-    card.innerHTML = `<div class="scene-svg-wrap">${svg}</div>
+    card.innerHTML = `<div class="scene-svg-wrap"></div>
       ${caption ? `<p class="scene-caption">${escapeHtml(caption)}</p>` : ''}
       ${formula ? `<div class="scene-formula-wrap"><span class="scene-formula"></span></div>` : ''}`;
+    const wrap = card.querySelector('.scene-svg-wrap');
+    const showUnavailable = () => {
+      wrap.textContent = 'Анимация не загрузилась. Попробуй задать вопрос ещё раз.';
+      wrap.style.height = 'auto';
+      wrap.style.padding = '12px';
+    };
+    if (svg) {
+      // Render as an image, not active inline markup: browser disables scripts
+      // and external resource loading in SVG image mode, while SMIL can animate.
+      const img = document.createElement('img');
+      img.alt = caption || 'Физическая анимация';
+      img.style.cssText = 'width:100%;height:100%;object-fit:contain;';
+      img.onerror = showUnavailable;
+      img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      wrap.appendChild(img);
+    } else showUnavailable();
     block.appendChild(card);
     if (formula) renderFormula(card.querySelector('.scene-formula'), formula);
     scrollDown();
