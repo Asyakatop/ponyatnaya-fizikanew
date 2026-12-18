@@ -60,8 +60,8 @@ const FALLBACK_MODELS = (Deno.env.get('GEMINI_FALLBACK_MODELS') || 'gemini-flash
   .split(',').map((s) => s.trim()).filter(Boolean);
 const MODEL_CHAIN = [PRIMARY_MODEL, ...FALLBACK_MODELS.filter((m) => m !== PRIMARY_MODEL)];
 
-const ATTEMPT_TIMEOUT_MS = 20000;
-const TOTAL_BUDGET_MS = 50000;
+const ATTEMPT_TIMEOUT_MS = 14000;
+const TOTAL_BUDGET_MS = 19500;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -87,14 +87,14 @@ function parseModelJson(raw) {
   return direct || fixed;
 }
 
-async function askOneModel(model, apiKey, requestBody) {
+async function askOneModel(model, apiKey, requestBody, timeout) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
   try {
     const resp = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(requestBody),
-      signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeout),
     });
     if (!resp.ok) {
       const detail = (await resp.text()).slice(0, 300);
@@ -163,7 +163,7 @@ async function handler(req) {
 
   const requestBody = {
     system_instruction: { parts: [{ text: system }] },
-    contents: messages.map((m) => ({
+    contents: messages.slice(-7).map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: String(m.content || '') }],
     })),
@@ -180,9 +180,10 @@ async function handler(req) {
   let sawRateLimit = false;
 
   for (const model of MODEL_CHAIN) {
-    if (Date.now() - started > TOTAL_BUDGET_MS) break;
+    const remaining = TOTAL_BUDGET_MS - (Date.now() - started);
+    if (remaining < 1000) break;
 
-    const result = await askOneModel(model, apiKey, requestBody);
+    const result = await askOneModel(model, apiKey, requestBody, Math.min(ATTEMPT_TIMEOUT_MS, remaining));
     if (result.ok) {
       const answer = result.parsed;
       if (typeof answer.animation_svg === 'string') answer.animation_svg = sanitizeSvg(answer.animation_svg);
@@ -191,8 +192,9 @@ async function handler(req) {
 
     console.error(`Model ${model} failed: ${result.status} ${result.detail}`);
     last = result;
-    if (result.status === 429) sawRateLimit = true;
-    if (result.status >= 500) await sleep(700);
+    if (result.status === 429) { sawRateLimit = true; break; }
+    if ([400, 401, 403].includes(result.status)) break;
+    if (result.status >= 500 && Date.now() - started + 700 < TOTAL_BUDGET_MS) await sleep(700);
   }
 
   if (sawRateLimit) {
